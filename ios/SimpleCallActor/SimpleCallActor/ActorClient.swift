@@ -3994,16 +3994,23 @@ final class ActorClient: ObservableObject {
             attemptAutoJoinAndroidHotspot(reason: "discovery without hotspot ip")
         }
 
-        // 2. Listen for directed UDP presence beacons strictly from private .1 Hotspot gateways
-        beaconListener?.stop()
-        let listener = UdpBeaconListener(port: ActorConstants.udpDiscoveryPort) { [weak self] foundIp in
-            Task { @MainActor in
-                guard let self, !(self.connectionState == .connected && self.isSocketAlive) else { return }
-                self.handleHostFound(foundIp, bypassCooldown: true)
+        // 2. Listen continuously for directed UDP presence beacons from the Android Hotspot interface
+        let requiredId = (isBound && !peerDeviceId.isEmpty) ? peerDeviceId : nil
+        if let existing = beaconListener, existing.isRunning {
+            existing.updateExpectedDeviceId(requiredId)
+        } else {
+            let listener = UdpBeaconListener(
+                port: ActorConstants.udpDiscoveryPort,
+                expectedDeviceId: requiredId
+            ) { [weak self] foundIp in
+                Task { @MainActor in
+                    guard let self, !(self.connectionState == .connected && self.isSocketAlive) else { return }
+                    self.handleHostFound(foundIp, bypassCooldown: true)
+                }
             }
+            beaconListener = listener
+            listener.start()
         }
-        beaconListener = listener
-        listener.start()
 
         // 3. Probe only direct Hotspot gateway candidates (no Bonjour/mDNS and no /24 LAN scanning)
         discoveryProbeTask?.cancel()
@@ -4135,7 +4142,7 @@ final class ActorClient: ObservableObject {
         let trimmed = ip.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !trimmed.isEmpty else { return }
         guard Self.isAllowedHotspotHost(trimmed) else {
-            errorBanner = "Enter your Actual phone's Hotspot gateway IP (e.g. 192.168.43.1). Same Wi-Fi / LAN addresses are disabled."
+            errorBanner = "Enter your Actual phone's private Hotspot IP (e.g. 192.168.43.1 or 192.168.187.213)."
             return
         }
         errorBanner = nil
@@ -4159,7 +4166,7 @@ final class ActorClient: ObservableObject {
             ?? (!manualHostIp.trimmingCharacters(in: .whitespaces).isEmpty ? manualHostIp.trimmingCharacters(in: .whitespaces) : nil)
 
         guard let address = target, Self.isAllowedHotspotHost(address) else {
-            errorBanner = "Connect to your Actual phone's Hotspot first (or enter its .1 gateway IP)."
+            errorBanner = "Connect to your Actual phone's Hotspot first (or enter its Hotspot IP)."
             return
         }
         errorBanner = nil

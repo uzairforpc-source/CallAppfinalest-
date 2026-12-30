@@ -6,13 +6,31 @@ import Darwin
 final class UdpBeaconListener {
     private let port: UInt16
     private let onHostDiscovered: (String) -> Void
+    private let stateLock = UnfairLock()
+    private var expectedDeviceId: String?
     private var sockFd: Int32 = -1
     private var readSource: DispatchSourceRead?
+    private var running = false
     private let queue = DispatchQueue(label: "com.trrn.relay.beacon", qos: .utility)
 
-    init(port: UInt16, onHostDiscovered: @escaping (String) -> Void) {
+    var isRunning: Bool {
+        stateLock.lock()
+        defer { stateLock.unlock() }
+        return running
+    }
+
+    init(port: UInt16, expectedDeviceId: String? = nil, onHostDiscovered: @escaping (String) -> Void) {
         self.port = port
+        let trimmed = expectedDeviceId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        self.expectedDeviceId = (trimmed?.isEmpty == false) ? trimmed : nil
         self.onHostDiscovered = onHostDiscovered
+    }
+
+    func updateExpectedDeviceId(_ deviceId: String?) {
+        let trimmed = deviceId?.trimmingCharacters(in: .whitespacesAndNewlines)
+        stateLock.lock()
+        expectedDeviceId = (trimmed?.isEmpty == false) ? trimmed : nil
+        stateLock.unlock()
     }
 
     func start() {
@@ -45,7 +63,6 @@ final class UdpBeaconListener {
             return
         }
 
-        self.sockFd = fd
         let source = DispatchSource.makeReadSource(fileDescriptor: fd, queue: queue)
         source.setEventHandler { [weak self] in
             self?.drainPackets()
@@ -53,24 +70,35 @@ final class UdpBeaconListener {
         source.setCancelHandler {
             Darwin.close(fd)
         }
+        stateLock.lock()
+        self.sockFd = fd
         self.readSource = source
+        self.running = true
+        stateLock.unlock()
         source.resume()
     }
 
     func stop() {
-        if let src = readSource {
-            readSource = nil
-            sockFd = -1
+        stateLock.lock()
+        let src = readSource
+        let fd = sockFd
+        readSource = nil
+        sockFd = -1
+        running = false
+        stateLock.unlock()
+        if let src {
             src.cancel()
-        } else if sockFd >= 0 {
-            let fd = sockFd
-            sockFd = -1
+        } else if fd >= 0 {
             Darwin.close(fd)
         }
     }
 
     private func drainPackets() {
-        guard sockFd >= 0 else { return }
+        stateLock.lock()
+        let fd = sockFd
+        let requiredDeviceId = expectedDeviceId
+        stateLock.unlock()
+        guard fd >= 0 else { return }
         let bufSize = 256
         var buffer = [UInt8](repeating: 0, count: bufSize)
         while true {
@@ -81,7 +109,7 @@ final class UdpBeaconListener {
                 let cap = rawBuf.count
                 return withUnsafeMutablePointer(to: &senderAddr) { ptr in
                     ptr.withMemoryRebound(to: sockaddr.self, capacity: 1) { sockPtr in
-                        Darwin.recvfrom(sockFd, baseAddress, cap, 0, sockPtr, &senderLen)
+                        Darwin.recvfrom(fd, baseAddress, cap, 0, sockPtr, &senderLen)
                     }
                 }
             }
@@ -89,7 +117,14 @@ final class UdpBeaconListener {
             let data = Data(buffer.prefix(count))
             guard let text = String(data: data, encoding: .utf8),
                   text.hasPrefix("TRRN|") else { continue }
-            // Accept only direct private .1 Hotspot gateway senders (prevents LAN spoofing/redirects).
+            // Beacon format: "TRRN|<deviceId>|<ip>|<port>"
+            let fields = text.split(separator: "|", omittingEmptySubsequences: false)
+            if let requiredDeviceId, !requiredDeviceId.isEmpty {
+                guard fields.count >= 2, String(fields[1]) == requiredDeviceId else {
+                    continue
+                }
+            }
+            // Accept direct private unicast Hotspot senders (Android 10+ SoftAP assigns random host octets, not just .1).
             let ipBufLen = socklen_t(INET_ADDRSTRLEN)
             var ipBuf = [CChar](repeating: 0, count: Int(ipBufLen))
             var sinAddr = senderAddr.sin_addr
@@ -110,13 +145,16 @@ final class UdpBeaconListener {
         guard parts.count == 4 else { return false }
         var octets: [Int] = []
         for p in parts {
-            guard let v = Int(p), v >= 0 && v <= 255 else { return false }
+            guard !p.isEmpty, let v = Int(p), v >= 0 && v <= 255 else { return false }
             octets.append(v)
         }
-        let isPrivate = (octets[0] == 192 && octets[1] == 168) ||
+        // Reject network (.0) and broadcast (.255) addresses
+        guard octets[3] != 0 && octets[3] != 255 else { return false }
+        // Accept RFC 1918 private networks only (no loopback, link-local, multicast, or public IPs).
+        // Note: Android 10+ randomized SoftAP assigns arbitrary last octets (e.g. 192.168.187.213), not only .1.
+        return (octets[0] == 192 && octets[1] == 168) ||
             (octets[0] == 10) ||
             (octets[0] == 172 && (16...31).contains(octets[1]))
-        return isPrivate && octets[3] == 1
     }
 }
 
