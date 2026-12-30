@@ -28,9 +28,10 @@ cmd appops set "$PKG" AUTO_REVOKE_PERMISSIONS_IF_UNUSED ignore >/dev/null 2>&1 |
 cmd appops set "$PKG" SCHEDULE_EXACT_ALARM allow >/dev/null 2>&1 || true
 cmd appops set "$PKG" USE_FULL_SCREEN_INTENT allow >/dev/null 2>&1 || true
 
-# Disable MediaTek DuraSpeed & Android 14 cached app freezer (prevents XOS 14 / Infinix Note 30 4G from freezing sockets)
+# Disable MediaTek DuraSpeed so it doesn't kill Simple Call, while keeping Android's cached apps freezer enabled to pause other background apps
 settings put global setting.duraspeed.enabled 0 >/dev/null 2>&1 || true
-device_config put activity_manager_native_boot use_freezer false >/dev/null 2>&1 || true
+settings put global cached_apps_freezer enabled >/dev/null 2>&1 || true
+device_config put activity_manager_native_boot use_freezer true >/dev/null 2>&1 || true
 cmd appops set "$PKG" SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true
 cmd appops set "$PKG" CHANGE_WIFI_STATE allow >/dev/null 2>&1 || true
 

@@ -585,7 +585,8 @@ object ActualChecklistHelper {
             cmd appops set "${'$'}PKG" SYSTEM_ALERT_WINDOW allow >/dev/null 2>&1 || true
             cmd appops set "${'$'}PKG" CHANGE_WIFI_STATE allow >/dev/null 2>&1 || true
             settings put global setting.duraspeed.enabled 0 >/dev/null 2>&1 || true
-            device_config put activity_manager_native_boot use_freezer false >/dev/null 2>&1 || true
+            settings put global cached_apps_freezer enabled >/dev/null 2>&1 || true
+            device_config put activity_manager_native_boot use_freezer true >/dev/null 2>&1 || true
             settings put global wifi_sleep_policy 2 >/dev/null 2>&1 || true
             if command -v iw >/dev/null 2>&1; then
               for IFACE in wlan0 ap0; do

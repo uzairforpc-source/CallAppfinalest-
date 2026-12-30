@@ -2812,6 +2812,7 @@ final class ActorClient: ObservableObject {
     }
 
     func stopScreenMirror() {
+        let wasActive = mirrorActive
         mirrorActive = false
         mirrorUsingH264 = false
         mirrorFps = 0
@@ -2824,7 +2825,7 @@ final class ActorClient: ObservableObject {
         _ = sendFastMirrorTcpLine("CANCEL 0.5 0.5")
         disconnectMirrorTcp()
         H264MirrorDecoder.shared.reset()
-        guard connectionState == .connected else { return }
+        guard wasActive, connectionState == .connected else { return }
         sendEnvelope(
             SignalingEnvelope(
                 type: "SCREEN_MIRROR_STOP",

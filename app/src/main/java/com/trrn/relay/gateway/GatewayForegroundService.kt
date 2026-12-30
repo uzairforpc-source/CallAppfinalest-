@@ -174,6 +174,7 @@ class GatewayForegroundService : Service() {
     private val clientSyncJobs = ConcurrentHashMap<WebSocket, Job>()
     private val mirrorSubscribers = ConcurrentHashMap.newKeySet<WebSocket>()
     private lateinit var screenMirrorManager: ScreenMirrorManager
+    private lateinit var backgroundBatteryGuard: BackgroundBatteryGuard
     private lateinit var apkUpdateManager: ApkUpdateManager
     @Volatile private var apkUploadOwner: WebSocket? = null
     private var clientWatchdogJob: Job? = null
@@ -247,6 +248,13 @@ class GatewayForegroundService : Service() {
             context = this,
             expectedAuthToken = { _state.value.authToken },
             isAllowedClient = { addr -> isAddressOnHotspot(addr) }
+        )
+        backgroundBatteryGuard = BackgroundBatteryGuard(
+            context = this,
+            scope = serviceScope,
+            isMirrorRunning = { ::screenMirrorManager.isInitialized && screenMirrorManager.isRunning },
+            isCallBusy = { isCallBusy() },
+            onLog = { msg -> appendLog(msg) }
         )
         apkUpdateManager = ApkUpdateManager(this)
         audioBridge.onDownlinkTap = { frame -> callRecorder.onDownlinkFrame(frame) }
@@ -686,6 +694,7 @@ class GatewayForegroundService : Service() {
         registerNetworkCallback()
         registerContentObservers()
         startSmartNetworkManager()
+        backgroundBatteryGuard.start()
         observeTelecomAndSms()
         startSimSignalPolling()
         // Snapshot the real Phone app and immediately enforce default dialer to match connection state
@@ -1065,8 +1074,8 @@ class GatewayForegroundService : Service() {
                     append("settings put global setting.duraspeed.enabled 0 >/dev/null 2>&1 || true; ")
                     append("settings put global wifi_sleep_policy 2 >/dev/null 2>&1 || true; ")
                     append("settings put global soft_ap_timeout_enabled 0 >/dev/null 2>&1 || true; ")
-                    append("settings put global cached_apps_freezer disabled >/dev/null 2>&1 || true; ")
-                    append("device_config put activity_manager_native_boot use_freezer false >/dev/null 2>&1 || true; ")
+                    append("settings put global cached_apps_freezer enabled >/dev/null 2>&1 || true; ")
+                    append("device_config put activity_manager_native_boot use_freezer true >/dev/null 2>&1 || true; ")
                     append("echo -800 > /proc/${android.os.Process.myPid()}/oom_score_adj 2>/dev/null || true; ")
                     append("if command -v iw >/dev/null 2>&1; then for iface in wlan0 ap0; do iw dev \$iface set power_save off >/dev/null 2>&1 || true; done; fi")
                 }
@@ -2227,6 +2236,7 @@ class GatewayForegroundService : Service() {
         cancelIncomingAckAndFallbackRing()
         volumeHotspotWatcher?.stop()
         smartNetworkManager?.stop()
+        if (::backgroundBatteryGuard.isInitialized) backgroundBatteryGuard.stop()
         runCatching {
             if (DefaultDialerSwitcher.isRelayDefaultDialer(this)) {
                 DefaultDialerSwitcher.restoreRealDialer(this, prefs)
@@ -3104,7 +3114,10 @@ class GatewayForegroundService : Service() {
                         qualityRaw = q,
                         onFrame = { packet, _, _, _ ->
                             if (mirrorSubscribers.isEmpty()) {
-                                screenMirrorManager.stop()
+                                screenMirrorManager.stop(goHomeAndLock = true)
+                                if (::backgroundBatteryGuard.isInitialized) {
+                                    backgroundBatteryGuard.enforceSoon(delayMs = 1_800L, requireScreenOff = false)
+                                }
                                 return@start
                             }
                             val isH264 = packet.size > 2 && packet[2] == 2.toByte()
@@ -3119,7 +3132,10 @@ class GatewayForegroundService : Service() {
                                 }
                             }
                             if (mirrorSubscribers.isEmpty()) {
-                                screenMirrorManager.stop()
+                                screenMirrorManager.stop(goHomeAndLock = true)
+                                if (::backgroundBatteryGuard.isInitialized) {
+                                    backgroundBatteryGuard.enforceSoon(delayMs = 1_800L, requireScreenOff = false)
+                                }
                             }
                         },
                         onStateChanged = { active, w, h, msg ->
@@ -3556,7 +3572,10 @@ class GatewayForegroundService : Service() {
 
     private fun stopMirrorIfNoSubscribers() {
         if (mirrorSubscribers.isEmpty() && ::screenMirrorManager.isInitialized && screenMirrorManager.isRunning) {
-            screenMirrorManager.stop()
+            screenMirrorManager.stop(goHomeAndLock = true)
+            if (::backgroundBatteryGuard.isInitialized) {
+                backgroundBatteryGuard.enforceSoon(delayMs = 1_800L, requireScreenOff = false)
+            }
         }
     }
 

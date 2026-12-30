@@ -140,6 +140,7 @@ class ScreenMirrorManager(
         }
     }
     private val inputLock = Any()
+    private val exitLockInFlight = AtomicBoolean(false)
 
     val isRunning: Boolean
         get() = running.get()
@@ -926,23 +927,50 @@ class ScreenMirrorManager(
         }
     }
 
-    fun stop() {
-        running.set(false)
+    fun stop(goHomeAndLock: Boolean = false) {
+        val wasRunning = running.getAndSet(false)
         bridgeActive.set(false)
         synchronized(framePipeLock) {
             pendingCapturedFrame = null
             framePipeLock.notifyAll()
         }
+        // Release bright screen wake lock BEFORE sending sleep/lock so it cannot keep or re-wake the screen.
         releaseScreenWakeLock()
         captureThread?.interrupt()
         encodeThread?.interrupt()
         destroyBridgeProcess()
         destroyCaptureProcess()
         closeTcpClients()
+        if (goHomeAndLock && wasRunning) {
+            triggerExitHomeAndLock()
+        }
+    }
+
+    private fun triggerExitHomeAndLock() {
+        if (!exitLockInFlight.compareAndSet(false, true)) return
+        Thread({
+            try {
+                if (!RootShell.hasRoot()) return@Thread
+                if (running.get()) return@Thread
+                // Press Home first so the mirrored app leaves foreground immediately,
+                // wait briefly for the launcher transition, then send KEYCODE_SLEEP (223)
+                // which strictly locks/turns off the screen without toggling it back on.
+                RootShell.exec("input keyevent 3 >/dev/null 2>&1 || true", timeoutMs = 3_500L)
+                Thread.sleep(250L)
+                if (running.get()) return@Thread
+                RootShell.exec("input keyevent 223 >/dev/null 2>&1 || true", timeoutMs = 3_500L)
+            } catch (_: Throwable) {
+            } finally {
+                exitLockInFlight.set(false)
+            }
+        }, "SimpleCall-MirrorExitLock").apply {
+            isDaemon = true
+            start()
+        }
     }
 
     fun shutdown() {
-        stop()
+        stop(goHomeAndLock = false)
         runCatching { tcpServerSocket?.close() }
         tcpServerSocket = null
         synchronized(inputLock) {
