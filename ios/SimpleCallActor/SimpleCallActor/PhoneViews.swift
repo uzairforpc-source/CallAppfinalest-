@@ -1168,10 +1168,334 @@ struct IosContactsView: View {
     }
 }
 
+private func isDialableAddress(_ raw: String) -> Bool {
+    raw.filter(\.isNumber).count >= 3 && !raw.contains(where: { $0.isLetter })
+}
+
 private struct SmsThread: Identifiable {
     let id: String
     let address: String
     let latest: SmsMessageEntry
+}
+
+/// Compact WhatsApp-style speech-bubble + padlock icon with a smooth lock-settle animation.
+private struct AnimatedLockedChatIcon: View {
+    let color: Color
+    let trigger: Int
+
+    @State private var shackleLift: CGFloat = 0
+    @State private var tiltDegrees: Double = 0
+    @State private var iconScale: CGFloat = 1.0
+
+    var body: some View {
+        ZStack {
+            // Padlock shackle arch above the speech bubble
+            LockShackleShape()
+                .stroke(color, style: StrokeStyle(lineWidth: 1.6, lineCap: .round, lineJoin: .round))
+                .frame(width: 9.0, height: 6.5)
+                .offset(y: -7.9 + shackleLift)
+
+            // Speech bubble body
+            ChatBubbleLockBodyShape()
+                .stroke(color, style: StrokeStyle(lineWidth: 1.55, lineCap: .round, lineJoin: .round))
+                .frame(width: 17, height: 13.5)
+                .offset(y: 2.0)
+
+            // Subtle horizontal message lines inside bubble
+            VStack(alignment: .leading, spacing: 2.2) {
+                Capsule()
+                    .fill(color)
+                    .frame(width: 9.0, height: 1.3)
+                Capsule()
+                    .fill(color)
+                    .frame(width: 9.0, height: 1.3)
+                Capsule()
+                    .fill(color)
+                    .frame(width: 5.2, height: 1.3)
+            }
+            .offset(y: 0.95)
+        }
+        .frame(width: 24, height: 24)
+        .scaleEffect(iconScale)
+        .rotationEffect(.degrees(tiltDegrees))
+        .onAppear {
+            playLockAnimation()
+        }
+        .onChange(of: trigger) { _ in
+            playLockAnimation()
+        }
+    }
+
+    private func playLockAnimation() {
+        shackleLift = -3.4
+        tiltDegrees = -7
+        iconScale = 0.88
+        withAnimation(.spring(response: 0.36, dampingFraction: 0.52).delay(0.06)) {
+            shackleLift = 0
+            tiltDegrees = 0
+            iconScale = 1.0
+        }
+    }
+}
+
+private struct LockShackleShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let radius = rect.width / 2.0
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + radius))
+        path.addArc(
+            center: CGPoint(x: rect.midX, y: rect.minY + radius),
+            radius: radius,
+            startAngle: .degrees(180),
+            endAngle: .degrees(0),
+            clockwise: false
+        )
+        path.addLine(to: CGPoint(x: rect.maxX, y: rect.maxY))
+        return path
+    }
+}
+
+private struct ChatBubbleLockBodyShape: Shape {
+    func path(in rect: CGRect) -> Path {
+        let r: CGFloat = 3.0
+        let bottomY = rect.maxY - 2.2
+        var path = Path()
+        path.move(to: CGPoint(x: rect.minX + r, y: rect.minY))
+        path.addLine(to: CGPoint(x: rect.maxX - r, y: rect.minY))
+        path.addArc(
+            center: CGPoint(x: rect.maxX - r, y: rect.minY + r),
+            radius: r,
+            startAngle: .degrees(-90),
+            endAngle: .degrees(0),
+            clockwise: false
+        )
+        path.addLine(to: CGPoint(x: rect.maxX, y: bottomY - r))
+        path.addArc(
+            center: CGPoint(x: rect.maxX - r, y: bottomY - r),
+            radius: r,
+            startAngle: .degrees(0),
+            endAngle: .degrees(90),
+            clockwise: false
+        )
+        path.addLine(to: CGPoint(x: rect.minX + 6.2, y: bottomY))
+        path.addLine(to: CGPoint(x: rect.minX + 2.8, y: rect.maxY))
+        path.addLine(to: CGPoint(x: rect.minX + 2.8, y: bottomY))
+        path.addLine(to: CGPoint(x: rect.minX + r, y: bottomY))
+        path.addArc(
+            center: CGPoint(x: rect.minX + r, y: bottomY - r),
+            radius: r,
+            startAngle: .degrees(90),
+            endAngle: .degrees(180),
+            clockwise: false
+        )
+        path.addLine(to: CGPoint(x: rect.minX, y: rect.minY + r))
+        path.addArc(
+            center: CGPoint(x: rect.minX + r, y: rect.minY + r),
+            radius: r,
+            startAngle: .degrees(180),
+            endAngle: .degrees(270),
+            clockwise: false
+        )
+        path.closeSubpath()
+        return path
+    }
+}
+
+/// Observes the enclosing List's UIScrollView so Locked chats ONLY reveals when the user
+/// starts dragging at the very top of the chat list and intentionally pulls hard downward.
+private struct MessagesTopOverscrollDetector: UIViewRepresentable {
+    let isEnabled: Bool
+    let isRevealed: Bool
+    let onReveal: () -> Void
+    let onHide: () -> Void
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(parent: self)
+    }
+
+    func makeUIView(context: Context) -> ObserverHostView {
+        let view = ObserverHostView()
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = false
+        view.onWindowAttach = { [weak coordinator = context.coordinator, weak view] in
+            guard let coordinator, let view else { return }
+            coordinator.attachIfNeeded(from: view)
+        }
+        return view
+    }
+
+    func updateUIView(_ uiView: ObserverHostView, context: Context) {
+        context.coordinator.parent = self
+        context.coordinator.attachIfNeeded(from: uiView)
+    }
+
+    static func dismantleUIView(_ uiView: ObserverHostView, coordinator: Coordinator) {
+        coordinator.detach()
+    }
+
+    final class ObserverHostView: UIView {
+        var onWindowAttach: (() -> Void)?
+
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            if window != nil {
+                onWindowAttach?()
+            }
+        }
+    }
+
+    final class Coordinator: NSObject {
+        var parent: MessagesTopOverscrollDetector
+        private weak var scrollView: UIScrollView?
+        private var offsetObservation: NSKeyValueObservation?
+        private var wasDragging = false
+        private var dragStartedAtTop = false
+        private var didTriggerThisDrag = false
+        private let revealThreshold: CGFloat = 92.0
+        private let hideThreshold: CGFloat = -36.0
+
+        init(parent: MessagesTopOverscrollDetector) {
+            self.parent = parent
+            super.init()
+        }
+
+        deinit {
+            detach()
+        }
+
+        func attachIfNeeded(from view: UIView) {
+            if let existing = scrollView, existing.window != nil {
+                return
+            }
+            detach()
+            guard let found = findEnclosingScrollView(startingAt: view) else {
+                return
+            }
+            scrollView = found
+            found.panGestureRecognizer.addTarget(self, action: #selector(handlePan(_:)))
+            offsetObservation = found.observe(\.contentOffset, options: [.new]) { [weak self] sv, _ in
+                self?.evaluate(scrollView: sv)
+            }
+        }
+
+        func detach() {
+            offsetObservation?.invalidate()
+            offsetObservation = nil
+            if let sv = scrollView {
+                sv.panGestureRecognizer.removeTarget(self, action: #selector(handlePan(_:)))
+            }
+            scrollView = nil
+            wasDragging = false
+            dragStartedAtTop = false
+            didTriggerThisDrag = false
+        }
+
+        private func findEnclosingScrollView(startingAt view: UIView) -> UIScrollView? {
+            var current: UIView? = view.superview
+            while let candidate = current {
+                if let sv = candidate as? UIScrollView {
+                    return sv
+                }
+                current = candidate.superview
+            }
+            return nil
+        }
+
+        @objc private func handlePan(_ recognizer: UIPanGestureRecognizer) {
+            guard let sv = scrollView else { return }
+            let pullFromTop = -(sv.contentOffset.y + sv.adjustedContentInset.top)
+            switch recognizer.state {
+            case .began:
+                wasDragging = true
+                didTriggerThisDrag = false
+                // Strictly require starting at the very top of the chat rows (never mid-list).
+                dragStartedAtTop = (pullFromTop >= -4.0)
+            case .ended, .cancelled, .failed:
+                wasDragging = false
+                dragStartedAtTop = false
+                didTriggerThisDrag = false
+            default:
+                break
+            }
+        }
+
+        private func evaluate(scrollView sv: UIScrollView) {
+            let pullFromTop = -(sv.contentOffset.y + sv.adjustedContentInset.top)
+            let isDragging = sv.isDragging
+
+            if !isDragging {
+                if wasDragging {
+                    wasDragging = false
+                    dragStartedAtTop = false
+                    didTriggerThisDrag = false
+                }
+                return
+            }
+
+            if !parent.isEnabled {
+                return
+            }
+
+            if !wasDragging {
+                wasDragging = true
+                didTriggerThisDrag = false
+                dragStartedAtTop = (pullFromTop >= -4.0 && pullFromTop <= 18.0)
+            }
+
+            if !parent.isRevealed {
+                let translation = sv.panGestureRecognizer.translation(in: sv)
+                if dragStartedAtTop &&
+                    !didTriggerThisDrag &&
+                    pullFromTop >= revealThreshold &&
+                    translation.y >= 88.0 &&
+                    abs(translation.x) < 42.0 {
+                    didTriggerThisDrag = true
+                    dragStartedAtTop = false
+                    DispatchQueue.main.async { [weak self] in
+                        self?.parent.onReveal()
+                    }
+                }
+            } else if pullFromTop < hideThreshold {
+                DispatchQueue.main.async { [weak self] in
+                    self?.parent.onHide()
+                }
+            }
+        }
+    }
+}
+
+/// Disables UIKit's status-bar/top-edge scrollsToTop gesture on the enclosing UIScrollView
+/// so tapping near the navigation bar icons never jumps unexpectedly to the first message.
+private struct DisableScrollToTop: UIViewRepresentable {
+    func makeUIView(context: Context) -> HostView {
+        let view = HostView()
+        view.backgroundColor = .clear
+        view.isUserInteractionEnabled = false
+        return view
+    }
+
+    func updateUIView(_ uiView: HostView, context: Context) {
+        uiView.apply()
+    }
+
+    final class HostView: UIView {
+        override func didMoveToWindow() {
+            super.didMoveToWindow()
+            apply()
+        }
+
+        func apply() {
+            var current: UIView? = superview
+            while let candidate = current {
+                if let sv = candidate as? UIScrollView {
+                    sv.scrollsToTop = false
+                    return
+                }
+                current = candidate.superview
+            }
+        }
+    }
 }
 
 private struct SmsThreadRowContent: View {
@@ -1259,13 +1583,15 @@ struct IosMessagesView: View {
     @State private var copiedOtpId: String? = nil
     @State private var navPath: [String] = []
     @State private var showLockedChatsRow = false
-    @State private var lockedScrollBaselineY: CGFloat? = nil
+    @State private var lockedIconAnimTrigger = 0
+    @State private var lockedRowRevealTime: Date = .distantPast
     @State private var lockedViewSettled = false
     @State private var showLockedChatsCover = false
     @State private var lockedCoverInitialThread: String? = nil
     @State private var lockAuthError: String? = nil
     @State private var lockNotice: String? = nil
     @State private var isAuthenticatingLock = false
+    @State private var pendingCallAddress: String? = nil
 
     private func buildThreads(lockedOnly: Bool) -> [SmsThread] {
         var latestByKey: [String: SmsMessageEntry] = [:]
@@ -1328,9 +1654,9 @@ struct IosMessagesView: View {
     private func requestUnlockLockedChats(initialThread: String? = nil) {
         guard !isAuthenticatingLock else { return }
         if client.lockedThreadKeys.isEmpty {
-            lockNotice = "Swipe left on any chat and tap Lock to move it here."
+            lockNotice = "Touch and hold any chat and tap Lock to move it here."
             DispatchQueue.main.asyncAfter(deadline: .now() + 3.0) {
-                if lockNotice == "Swipe left on any chat and tap Lock to move it here." {
+                if lockNotice == "Touch and hold any chat and tap Lock to move it here." {
                     withAnimation { lockNotice = nil }
                 }
             }
@@ -1467,29 +1793,26 @@ struct IosMessagesView: View {
                             .listRowSeparator(.hidden)
                             .listRowBackground(Color.clear)
                             .background(
-                                GeometryReader { geo in
-                                    Color.clear
-                                        .onChange(of: geo.frame(in: .named("messagesListScroll")).minY) { y in
-                                            if !lockedViewSettled {
-                                                return
-                                            }
-                                            if lockedScrollBaselineY == nil {
-                                                lockedScrollBaselineY = y
-                                                return
-                                            }
-                                            let pullDistance = y - (lockedScrollBaselineY ?? y)
-                                            if pullDistance > 78 && !showLockedChatsRow {
-                                                CallHaptics.controlTap()
-                                                withAnimation(.spring(response: 0.32, dampingFraction: 0.8)) {
-                                                    showLockedChatsRow = true
-                                                }
-                                            } else if pullDistance < 12 && y < (lockedScrollBaselineY ?? y) - 48 && showLockedChatsRow {
-                                                withAnimation(.easeOut(duration: 0.2)) {
-                                                    showLockedChatsRow = false
-                                                }
-                                            }
+                                MessagesTopOverscrollDetector(
+                                    isEnabled: lockedViewSettled && !lockedThreads.isEmpty,
+                                    isRevealed: showLockedChatsRow,
+                                    onReveal: {
+                                        guard lockedViewSettled, !lockedThreads.isEmpty, !showLockedChatsRow else { return }
+                                        CallHaptics.controlTap()
+                                        lockedRowRevealTime = Date()
+                                        lockedIconAnimTrigger += 1
+                                        withAnimation(.spring(response: 0.28, dampingFraction: 0.82)) {
+                                            showLockedChatsRow = true
                                         }
-                                }
+                                    },
+                                    onHide: {
+                                        guard showLockedChatsRow else { return }
+                                        guard Date().timeIntervalSince(lockedRowRevealTime) > 0.65 else { return }
+                                        withAnimation(.easeOut(duration: 0.18)) {
+                                            showLockedChatsRow = false
+                                        }
+                                    }
+                                )
                             )
                     }
 
@@ -1497,51 +1820,53 @@ struct IosMessagesView: View {
                         let lockedUnread = client.unreadLockedMessagesCount
                         Button {
                             CallHaptics.controlTap()
+                            lockedIconAnimTrigger += 1
                             requestUnlockLockedChats()
                         } label: {
-                            HStack(spacing: 14) {
-                                Circle()
-                                    .fill(client.appAccentTheme.color.opacity(0.16))
-                                    .frame(width: 40, height: 40)
-                                    .overlay(
-                                        Image(systemName: "lock.fill")
-                                            .font(.subheadline.bold())
-                                            .foregroundColor(client.appAccentTheme.deepColor)
+                            VStack(spacing: 0) {
+                                HStack(alignment: .center, spacing: 12) {
+                                    AnimatedLockedChatIcon(
+                                        color: Color(.secondaryLabel),
+                                        trigger: lockedIconAnimTrigger
                                     )
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text("Locked Chats")
-                                        .font(.headline)
-                                        .foregroundColor(.primary)
-                                    Text("Tap to unlock with Face ID or passcode")
-                                        .font(.caption)
-                                        .foregroundColor(.secondary)
+                                    .frame(width: 40, height: 32)
+
+                                    Text("Locked chats")
+                                        .font(.system(size: 16, weight: .medium))
+                                        .foregroundColor(Color(.secondaryLabel))
+                                        .lineLimit(1)
+
+                                    Spacer(minLength: 8)
+
+                                    if lockedUnread > 0 {
+                                        Circle()
+                                            .fill(client.appAccentTheme.color)
+                                            .frame(width: 7, height: 7)
+                                    }
                                 }
-                                Spacer()
-                                if lockedUnread > 0 {
-                                    Text("\(lockedUnread)")
-                                        .font(.caption.bold())
-                                        .foregroundColor(.white)
-                                        .padding(.horizontal, 7)
-                                        .padding(.vertical, 2)
-                                        .background(client.appAccentTheme.color)
-                                        .clipShape(Capsule())
-                                }
-                                Image(systemName: "chevron.right")
-                                    .font(.caption.bold())
-                                    .foregroundColor(.secondary)
+                                .frame(height: 46)
+                                .padding(.horizontal, 16)
+                                .contentShape(Rectangle())
+
+                                Rectangle()
+                                    .fill(Color(.separator).opacity(0.65))
+                                    .frame(height: 0.5)
+                                    .padding(.leading, 68)
+                                    .padding(.trailing, 16)
                             }
-                            .padding(.vertical, 4)
                         }
                         .buttonStyle(.plain)
-                        .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
-                        .listRowBackground(Color(.secondarySystemBackground).opacity(0.6))
+                        .listRowInsets(EdgeInsets())
+                        .listRowSeparator(.hidden)
+                        .listRowBackground(Color.clear)
+                        .transition(.move(edge: .top).combined(with: .opacity))
                     }
 
                     if filteredThreads.isEmpty {
                         VStack(alignment: .leading, spacing: 6) {
                             Text(showOtpOnly ? "No Verification Codes" : (searchText.isEmpty ? "No Synced Messages" : "No Matching Messages"))
                                 .font(.headline)
-                            Text(showOtpOnly ? "Incoming JazzCash, Easypaisa, and banking OTPs will appear here." : (searchText.isEmpty ? (lockedThreads.isEmpty ? "All sent and received texts sync automatically from your Actual phone." : "Pull down to open your Locked Chats.") : "Try another name, phone number, or word."))
+                            Text(showOtpOnly ? "Incoming JazzCash, Easypaisa, and banking OTPs will appear here." : (searchText.isEmpty ? (lockedThreads.isEmpty ? "All sent and received texts sync automatically from your Actual phone." : "Pull down firmly from the top to reveal Locked chats.") : "Try another name, phone number, or word."))
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
@@ -1550,6 +1875,8 @@ struct IosMessagesView: View {
                         ForEach(filteredThreads) { thread in
                             let isPinned = client.isThreadPinned(address: thread.address)
                             let isUnread = client.isThreadUnread(address: thread.address)
+                            let isBlocked = client.isBlocked(thread.address)
+                            let canCall = isDialableAddress(thread.address) && client.canPlaceCalls
                             NavigationLink(value: thread.address) {
                                 SmsThreadRowContent(
                                     client: client,
@@ -1561,32 +1888,6 @@ struct IosMessagesView: View {
                             }
                             .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
                             .listRowBackground(isUnread ? client.appAccentTheme.color.opacity(0.09) : Color.clear)
-                            .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                                Button {
-                                    client.togglePinThread(address: thread.address)
-                                } label: {
-                                    Label(isPinned ? "Unpin" : "Pin", systemImage: isPinned ? "pin.slash.fill" : "pin.fill")
-                                }
-                                .tint(client.appAccentTheme.color)
-                            }
-                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                Button {
-                                    lockThreadWithHint(thread.address)
-                                } label: {
-                                    Label("Lock", systemImage: "lock.fill")
-                                }
-                                .tint(.indigo)
-                                Button {
-                                    if isUnread {
-                                        client.markThreadRead(address: thread.address)
-                                    } else {
-                                        client.markThreadUnread(address: thread.address)
-                                    }
-                                } label: {
-                                    Label(isUnread ? "Mark Read" : "Mark Unread", systemImage: isUnread ? "envelope.open.fill" : "envelope.badge.fill")
-                                }
-                                .tint(isUnread ? client.appAccentTheme.deepColor : .blue)
-                            }
                             .contextMenu {
                                 Button {
                                     if isUnread {
@@ -1602,33 +1903,34 @@ struct IosMessagesView: View {
                                 } label: {
                                     Label(isPinned ? "Unpin Chat" : "Pin Chat", systemImage: isPinned ? "pin.slash" : "pin")
                                 }
+                                if canCall {
+                                    Button {
+                                        pendingCallAddress = thread.address
+                                    } label: {
+                                        Label("Call", systemImage: "phone")
+                                    }
+                                }
                                 Button {
                                     lockThreadWithHint(thread.address)
                                 } label: {
                                     Label("Lock Chat", systemImage: "lock")
+                                }
+                                Divider()
+                                Button(role: isBlocked ? nil : .destructive) {
+                                    if isBlocked {
+                                        client.unblockNumber(thread.address)
+                                    } else {
+                                        client.blockNumber(thread.address)
+                                    }
+                                } label: {
+                                    Label(isBlocked ? "Unblock Sender" : "Block Sender", systemImage: isBlocked ? "checkmark.shield" : "hand.raised")
                                 }
                             }
                         }
                     }
                 }
                 .listStyle(.plain)
-                .coordinateSpace(name: "messagesListScroll")
                 .scrollDismissesKeyboard(.interactively)
-                .simultaneousGesture(
-                    DragGesture(minimumDistance: 16)
-                        .onEnded { value in
-                            if lockedViewSettled && value.translation.height > 82 && abs(value.translation.width) < 50 && !lockedThreads.isEmpty {
-                                CallHaptics.controlTap()
-                                withAnimation(.spring(response: 0.32, dampingFraction: 0.8)) {
-                                    showLockedChatsRow = true
-                                }
-                            } else if value.translation.height < -56 && showLockedChatsRow {
-                                withAnimation(.easeOut(duration: 0.2)) {
-                                    showLockedChatsRow = false
-                                }
-                            }
-                        }
-                )
 
                 // Persistent bottom search bar (iOS Messages style)
                 HStack(spacing: 8) {
@@ -1660,9 +1962,8 @@ struct IosMessagesView: View {
             }
             .onAppear {
                 showLockedChatsRow = false
-                lockedScrollBaselineY = nil
                 lockedViewSettled = false
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.35) {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) {
                     lockedViewSettled = true
                 }
                 client.syncMessages()
@@ -1671,7 +1972,6 @@ struct IosMessagesView: View {
             }
             .onDisappear {
                 showLockedChatsRow = false
-                lockedScrollBaselineY = nil
                 lockedViewSettled = false
             }
             .onChange(of: navPath) { nextPath in
@@ -1724,6 +2024,27 @@ struct IosMessagesView: View {
             } message: {
                 Text(lockAuthError ?? "")
             }
+            .alert(
+                "Call \(pendingCallAddress.map { client.contactName(for: $0) ?? $0 } ?? "")?",
+                isPresented: Binding(
+                    get: { pendingCallAddress != nil },
+                    set: { if !$0 { pendingCallAddress = nil } }
+                )
+            ) {
+                Button("Cancel", role: .cancel) { pendingCallAddress = nil }
+                Button("Call") {
+                    if let target = pendingCallAddress {
+                        pendingCallAddress = nil
+                        client.placeCall(target)
+                    }
+                }
+            } message: {
+                if let addr = pendingCallAddress, let name = client.contactName(for: addr), !name.isEmpty {
+                    Text(addr)
+                } else {
+                    Text("Place a call using your Actual phone?")
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .navigationBarLeading) {
                     Menu {
@@ -1736,14 +2057,6 @@ struct IosMessagesView: View {
                             showOtpOnly = true
                         } label: {
                             Label("Verification Codes", systemImage: showOtpOnly ? "checkmark" : "lock.shield")
-                        }
-                        if !lockedThreads.isEmpty {
-                            Divider()
-                            Button {
-                                requestUnlockLockedChats()
-                            } label: {
-                                Label("Locked Chats (\(lockedThreads.count))", systemImage: "lock.fill")
-                            }
                         }
                     } label: {
                         Image(systemName: showOtpOnly ? "line.3.horizontal.decrease.circle.fill" : "line.3.horizontal.decrease.circle")
@@ -1780,6 +2093,7 @@ struct IosLockedChatsView: View {
 
     @State private var navPath: [String] = []
     @State private var didOpenInitial = false
+    @State private var pendingCallAddress: String? = nil
 
     private var lockedThreads: [SmsThread] {
         var latestByKey: [String: SmsMessageEntry] = [:]
@@ -1818,7 +2132,7 @@ struct IosLockedChatsView: View {
                                     .foregroundColor(.secondary)
                                 Text("No Locked Chats")
                                     .font(.headline)
-                                Text("Swipe left on any message thread in Messages and tap Lock to keep it private here.")
+                                Text("Touch and hold any message thread in Messages and tap Lock to keep it private here.")
                                     .font(.caption)
                                     .foregroundColor(.secondary)
                                     .multilineTextAlignment(.center)
@@ -1830,6 +2144,8 @@ struct IosLockedChatsView: View {
                             ForEach(lockedThreads) { thread in
                                 let isPinned = client.isThreadPinned(address: thread.address)
                                 let isUnread = client.isThreadUnread(address: thread.address)
+                                let isBlocked = client.isBlocked(thread.address)
+                                let canCall = isDialableAddress(thread.address) && client.canPlaceCalls
                                 NavigationLink(value: thread.address) {
                                     SmsThreadRowContent(
                                         client: client,
@@ -1841,35 +2157,6 @@ struct IosLockedChatsView: View {
                                 }
                                 .listRowInsets(EdgeInsets(top: 10, leading: 16, bottom: 10, trailing: 16))
                                 .listRowBackground(isUnread ? client.appAccentTheme.color.opacity(0.09) : Color.clear)
-                                .swipeActions(edge: .leading, allowsFullSwipe: true) {
-                                    Button {
-                                        client.togglePinThread(address: thread.address)
-                                    } label: {
-                                        Label(isPinned ? "Unpin" : "Pin", systemImage: isPinned ? "pin.slash.fill" : "pin.fill")
-                                    }
-                                    .tint(client.appAccentTheme.color)
-                                }
-                                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                    Button {
-                                        client.toggleLockThread(address: thread.address)
-                                        if client.lockedThreadKeys.isEmpty {
-                                            onClose()
-                                        }
-                                    } label: {
-                                        Label("Unlock", systemImage: "lock.open.fill")
-                                    }
-                                    .tint(.indigo)
-                                    Button {
-                                        if isUnread {
-                                            client.markThreadRead(address: thread.address)
-                                        } else {
-                                            client.markThreadUnread(address: thread.address)
-                                        }
-                                    } label: {
-                                        Label(isUnread ? "Mark Read" : "Mark Unread", systemImage: isUnread ? "envelope.open.fill" : "envelope.badge.fill")
-                                    }
-                                    .tint(isUnread ? client.appAccentTheme.deepColor : .blue)
-                                }
                                 .contextMenu {
                                     Button {
                                         client.toggleLockThread(address: thread.address)
@@ -1892,6 +2179,23 @@ struct IosLockedChatsView: View {
                                         client.togglePinThread(address: thread.address)
                                     } label: {
                                         Label(isPinned ? "Unpin Chat" : "Pin Chat", systemImage: isPinned ? "pin.slash" : "pin")
+                                    }
+                                    if canCall {
+                                        Button {
+                                            pendingCallAddress = thread.address
+                                        } label: {
+                                            Label("Call", systemImage: "phone")
+                                        }
+                                    }
+                                    Divider()
+                                    Button(role: isBlocked ? nil : .destructive) {
+                                        if isBlocked {
+                                            client.unblockNumber(thread.address)
+                                        } else {
+                                            client.blockNumber(thread.address)
+                                        }
+                                    } label: {
+                                        Label(isBlocked ? "Unblock Sender" : "Block Sender", systemImage: isBlocked ? "checkmark.shield" : "hand.raised")
                                     }
                                 }
                             }
@@ -1919,6 +2223,27 @@ struct IosLockedChatsView: View {
                         if !didOpenInitial, let target = initialThreadAddress, !target.isEmpty, client.isThreadLocked(address: target) {
                             didOpenInitial = true
                             navPath = [target]
+                        }
+                    }
+                    .alert(
+                        "Call \(pendingCallAddress.map { client.contactName(for: $0) ?? $0 } ?? "")?",
+                        isPresented: Binding(
+                            get: { pendingCallAddress != nil },
+                            set: { if !$0 { pendingCallAddress = nil } }
+                        )
+                    ) {
+                        Button("Cancel", role: .cancel) { pendingCallAddress = nil }
+                        Button("Call") {
+                            if let target = pendingCallAddress {
+                                pendingCallAddress = nil
+                                client.placeCall(target)
+                            }
+                        }
+                    } message: {
+                        if let addr = pendingCallAddress, let name = client.contactName(for: addr), !name.isEmpty {
+                            Text(addr)
+                        } else {
+                            Text("Place a call using your Actual phone?")
                         }
                     }
                 }
@@ -2013,7 +2338,29 @@ private struct WhatsAppSmsBubbleContent: View {
     let isFailed: Bool
     let accentColor: Color
     let deepAccentColor: Color
+    let searchQuery: String
+    let isActiveSearchMatch: Bool
     let onTapQuote: (() -> Void)?
+
+    private func highlightedText(_ source: String) -> Text {
+        let trimmed = searchQuery.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !trimmed.isEmpty else {
+            return Text(source)
+        }
+        var attributed = AttributedString(source)
+        var searchStart = source.startIndex
+        while searchStart < source.endIndex,
+              let stringRange = source.range(of: trimmed, options: [.caseInsensitive, .diacriticInsensitive], range: searchStart..<source.endIndex) {
+            if let attrRange = Range(stringRange, in: attributed) {
+                attributed[attrRange].backgroundColor = isActiveSearchMatch
+                    ? Color.yellow.opacity(0.95)
+                    : Color.yellow.opacity(0.45)
+                attributed[attrRange].foregroundColor = .black
+            }
+            searchStart = stringRange.upperBound
+        }
+        return Text(attributed)
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 6) {
@@ -2053,14 +2400,14 @@ private struct WhatsAppSmsBubbleContent: View {
                 .buttonStyle(.plain)
                 .disabled(onTapQuote == nil)
 
-                Text(parsedReply.reply)
+                highlightedText(parsedReply.reply)
                     .font(.body)
                     .foregroundColor(isIncoming ? .primary : .white)
                     .fixedSize(horizontal: false, vertical: true)
                     .padding(.horizontal, 4)
                     .padding(.bottom, 2)
             } else {
-                Text(bodyText)
+                highlightedText(bodyText)
                     .font(.body)
                     .foregroundColor(isIncoming ? .primary : .white)
                     .fixedSize(horizontal: false, vertical: true)
@@ -2093,8 +2440,15 @@ struct IosSmsThreadView: View {
     @State private var replyingTo: SmsMessageEntry? = nil
     @State private var highlightedMsgId: String? = nil
     @State private var showEmojiTray: Bool = false
+    @State private var showInChatSearch: Bool = false
+    @State private var inChatSearchText: String = ""
+    @State private var currentSearchMatchIndex: Int = 0
+    @State private var pendingScrollTargetId: String? = nil
+    @State private var pendingScrollAnchor: UnitPoint = .top
+    @State private var showCallConfirm: Bool = false
     @StateObject private var keyboardObserver = KeyboardHeightObserver()
     @FocusState private var composerFocused: Bool
+    @FocusState private var inChatSearchFocused: Bool
 
     private var isNewCompose: Bool {
         address == "__NEW__" && resolvedAddress == nil
@@ -2106,8 +2460,14 @@ struct IosSmsThreadView: View {
     }
 
     private var isDialable: Bool {
-        let a = activeAddress
-        return a.filter(\.isNumber).count >= 3 && !a.contains(where: { $0.isLetter })
+        isDialableAddress(activeAddress)
+    }
+
+    private var callDisplayName: String {
+        if let name = client.contactName(for: activeAddress), !name.isEmpty {
+            return name
+        }
+        return activeAddress
     }
 
     private var threadMessages: [SmsMessageEntry] {
@@ -2119,6 +2479,26 @@ struct IosSmsThreadView: View {
         return client.smsMessages
             .filter { ActorClient.threadMatchKey($0.address) == key }
             .sorted(by: ActorClient.smsOrderLess)
+    }
+
+    private var searchMatchIds: [String] {
+        let trimmed = inChatSearchText.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard showInChatSearch, !trimmed.isEmpty else { return [] }
+        return threadMessages.compactMap { msg in
+            let parsed = client.parsedQuotesById[msg.id]
+            let target = parsed?.reply ?? msg.body
+            if target.localizedCaseInsensitiveContains(trimmed) || msg.body.localizedCaseInsensitiveContains(trimmed) {
+                return msg.id
+            }
+            return nil
+        }
+    }
+
+    private var activeSearchMatchId: String? {
+        let matches = searchMatchIds
+        guard !matches.isEmpty else { return nil }
+        let clamped = max(0, min(currentSearchMatchIndex, matches.count - 1))
+        return matches[clamped]
     }
 
     private var recipientSuggestions: [ContactEntry] {
@@ -2149,6 +2529,90 @@ struct IosSmsThreadView: View {
 
             ScrollViewReader { proxy in
                 VStack(spacing: 0) {
+                    if !isNewCompose && showInChatSearch {
+                        let matches = searchMatchIds
+                        let hasQuery = !inChatSearchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                        HStack(spacing: 8) {
+                            HStack(spacing: 6) {
+                                Image(systemName: "magnifyingglass")
+                                    .font(.caption.weight(.semibold))
+                                    .foregroundColor(.secondary)
+                                TextField("Search messages", text: $inChatSearchText)
+                                    .font(.subheadline)
+                                    .textInputAutocapitalization(.never)
+                                    .autocorrectionDisabled(true)
+                                    .focused($inChatSearchFocused)
+                                    .submitLabel(.search)
+                                    .onSubmit {
+                                        if !matches.isEmpty {
+                                            pendingScrollAnchor = .center
+                                            pendingScrollTargetId = matches[max(0, min(currentSearchMatchIndex, matches.count - 1))]
+                                        }
+                                    }
+                                if hasQuery {
+                                    Text(matches.isEmpty ? "0" : "\(currentSearchMatchIndex + 1)/\(matches.count)")
+                                        .font(.caption2.monospacedDigit().weight(.semibold))
+                                        .foregroundColor(matches.isEmpty ? .red : .secondary)
+                                    Button {
+                                        inChatSearchText = ""
+                                        currentSearchMatchIndex = 0
+                                    } label: {
+                                        Image(systemName: "xmark.circle.fill")
+                                            .font(.caption)
+                                            .foregroundColor(.secondary)
+                                    }
+                                    .buttonStyle(.plain)
+                                }
+                            }
+                            .padding(.horizontal, 10)
+                            .padding(.vertical, 7)
+                            .background(Color(.tertiarySystemBackground))
+                            .cornerRadius(10)
+
+                            Button {
+                                guard !matches.isEmpty else { return }
+                                CallHaptics.controlTap()
+                                currentSearchMatchIndex = (currentSearchMatchIndex - 1 + matches.count) % matches.count
+                                pendingScrollAnchor = .center
+                                pendingScrollTargetId = matches[currentSearchMatchIndex]
+                            } label: {
+                                Image(systemName: "chevron.up")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(width: 28, height: 30)
+                                    .contentShape(Rectangle())
+                            }
+                            .disabled(matches.isEmpty)
+
+                            Button {
+                                guard !matches.isEmpty else { return }
+                                CallHaptics.controlTap()
+                                currentSearchMatchIndex = (currentSearchMatchIndex + 1) % matches.count
+                                pendingScrollAnchor = .center
+                                pendingScrollTargetId = matches[currentSearchMatchIndex]
+                            } label: {
+                                Image(systemName: "chevron.down")
+                                    .font(.subheadline.weight(.semibold))
+                                    .frame(width: 28, height: 30)
+                                    .contentShape(Rectangle())
+                            }
+                            .disabled(matches.isEmpty)
+
+                            Button("Done") {
+                                withAnimation(.easeOut(duration: 0.18)) {
+                                    showInChatSearch = false
+                                }
+                                inChatSearchText = ""
+                                currentSearchMatchIndex = 0
+                                inChatSearchFocused = false
+                            }
+                            .font(.subheadline.weight(.medium))
+                        }
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 8)
+                        .background(Color(.secondarySystemBackground))
+                        Divider()
+                    }
+
                     if !isNewCompose,
                        let pinnedId = client.pinnedMessageId(for: activeAddress),
                        let pinnedMsg = threadMessages.first(where: { $0.id == pinnedId }) {
@@ -2259,6 +2723,7 @@ struct IosSmsThreadView: View {
                                                 ? "You"
                                                 : (client.contactName(for: activeAddress) ?? activeAddress)
                                         }
+                                        let activeMatchId = activeSearchMatchId
                                         WhatsAppSmsBubbleContent(
                                             bodyText: msg.body,
                                             parsedReply: parsedReply,
@@ -2267,6 +2732,8 @@ struct IosSmsThreadView: View {
                                             isFailed: isFailed,
                                             accentColor: client.appAccentTheme.color,
                                             deepAccentColor: client.appAccentTheme.deepColor,
+                                            searchQuery: showInChatSearch ? inChatSearchText : "",
+                                            isActiveSearchMatch: activeMatchId == msg.id,
                                             onTapQuote: quotedOrigin.map { origin in
                                                 {
                                                     CallHaptics.controlTap()
@@ -2372,6 +2839,7 @@ struct IosSmsThreadView: View {
                         }
                     }
                     .padding(14)
+                    .background(DisableScrollToTop())
                 }
                 .onAppear {
                     NotoEmojiStore.shared.prepareIfNeeded()
@@ -2392,6 +2860,11 @@ struct IosSmsThreadView: View {
                 .onDisappear {
                     replyingTo = nil
                     showEmojiTray = false
+                    showInChatSearch = false
+                    inChatSearchText = ""
+                    currentSearchMatchIndex = 0
+                    inChatSearchFocused = false
+                    showCallConfirm = false
                     let resolved = ActorClient.threadMatchKey(activeAddress)
                     if client.activeThreadKey == resolved {
                         client.activeThreadKey = nil
@@ -2419,6 +2892,32 @@ struct IosSmsThreadView: View {
                 .onChange(of: composerFocused) { focused in
                     if focused && showEmojiTray {
                         showEmojiTray = false
+                    }
+                }
+                .onChange(of: pendingScrollTargetId) { targetId in
+                    guard let targetId else { return }
+                    pendingScrollTargetId = nil
+                    withAnimation(.easeOut(duration: 0.28)) {
+                        proxy.scrollTo(targetId, anchor: pendingScrollAnchor)
+                        highlightedMsgId = targetId
+                    }
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 1.2) {
+                        if highlightedMsgId == targetId {
+                            withAnimation(.easeOut(duration: 0.25)) {
+                                highlightedMsgId = nil
+                            }
+                        }
+                    }
+                }
+                .onChange(of: inChatSearchText) { _ in
+                    let matches = searchMatchIds
+                    if let lastIndex = matches.indices.last {
+                        currentSearchMatchIndex = lastIndex
+                        withAnimation(.easeOut(duration: 0.22)) {
+                            proxy.scrollTo(matches[lastIndex], anchor: .center)
+                        }
+                    } else {
+                        currentSearchMatchIndex = 0
                     }
                 }
                 }
@@ -2593,13 +3092,51 @@ struct IosSmsThreadView: View {
                 ToolbarItemGroup(placement: .navigationBarTrailing) {
                     if isDialable {
                         Button {
-                            client.placeCall(activeAddress)
+                            CallHaptics.controlTap()
+                            showCallConfirm = true
                         } label: {
                             Image(systemName: "phone.fill")
+                                .font(.system(size: 16, weight: .semibold))
+                                .frame(width: 30, height: 34)
+                                .contentShape(Rectangle())
                         }
                         .disabled(!client.canPlaceCalls)
+                        .accessibilityLabel("Call \(callDisplayName)")
                     }
+                    Button {
+                        CallHaptics.controlTap()
+                        withAnimation(.easeOut(duration: 0.18)) {
+                            showInChatSearch.toggle()
+                        }
+                        if showInChatSearch {
+                            composerFocused = false
+                            showEmojiTray = false
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.08) {
+                                inChatSearchFocused = true
+                            }
+                        } else {
+                            inChatSearchText = ""
+                            currentSearchMatchIndex = 0
+                            inChatSearchFocused = false
+                        }
+                    } label: {
+                        Image(systemName: showInChatSearch ? "magnifyingglass.circle.fill" : "magnifyingglass")
+                            .font(.system(size: 16, weight: .semibold))
+                            .frame(width: 30, height: 34)
+                            .contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("Search in chat")
                     Menu {
+                        if let first = threadMessages.first {
+                            Button {
+                                CallHaptics.controlTap()
+                                pendingScrollAnchor = .top
+                                pendingScrollTargetId = first.id
+                            } label: {
+                                Label("Go to First Message", systemImage: "arrow.up.to.line")
+                            }
+                            Divider()
+                        }
                         let pinned = client.isThreadPinned(address: activeAddress)
                         let locked = client.isThreadLocked(address: activeAddress)
                         Button {
@@ -2629,8 +3166,24 @@ struct IosSmsThreadView: View {
                         }
                     } label: {
                         Image(systemName: "ellipsis.circle")
+                            .font(.system(size: 17, weight: .semibold))
+                            .frame(width: 30, height: 34)
+                            .contentShape(Rectangle())
                     }
+                    .accessibilityLabel("Chat options")
                 }
+            }
+        }
+        .alert("Call \(callDisplayName)?", isPresented: $showCallConfirm) {
+            Button("Cancel", role: .cancel) {}
+            Button("Call") {
+                client.placeCall(activeAddress)
+            }
+        } message: {
+            if let name = client.contactName(for: activeAddress), !name.isEmpty {
+                Text(activeAddress)
+            } else {
+                Text("Place a call using your Actual phone?")
             }
         }
     }
