@@ -509,7 +509,7 @@ class TerminalClient(context: Context) {
             if (!manualDisconnect) {
                 val savedToken = prefs.getSavedTerminalToken()
                 if (!savedToken.isNullOrBlank()) {
-                    val targetIp = if (isPortOpen(ip, port, 300)) ip else (probeLocalSubnetsForHost() ?: ip)
+                    val targetIp = if (isPortOpen(ip, port, 300)) ip else (probeHotspotGatewaysForHost() ?: ip)
                     connectWithCredentials(targetIp, port, token = savedToken, pin = null)
                 }
             }
