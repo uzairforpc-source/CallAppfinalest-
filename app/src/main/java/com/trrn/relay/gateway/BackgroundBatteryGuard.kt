@@ -101,7 +101,7 @@ class BackgroundBatteryGuard(
             if (targets.isEmpty()) return
 
             var pausedCount = 0
-            targets.chunked(BATCH_SIZE).forEach { chunk ->
+            for (chunk in targets.chunked(BATCH_SIZE)) {
                 if (isMirrorRunning() || isCallBusy()) return
                 val cmd = buildString {
                     for (pkg in chunk) {
@@ -112,7 +112,7 @@ class BackgroundBatteryGuard(
                     }
                 }
                 val res = RootShell.exec(cmd, timeoutMs = 20_000L)
-                if (res.ok || res.exitCode == 0) {
+                if (res.ok) {
                     pausedCount += chunk.size
                 }
             }
@@ -147,13 +147,7 @@ class BackgroundBatteryGuard(
 
         runCatching {
             val homeIntent = Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_HOME)
-            val pm = context.packageManager
-            val resolves = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
-                pm.queryIntentActivities(homeIntent, PackageManager.ResolveInfoFlags.of(0L))
-            } else {
-                @Suppress("DEPRECATION")
-                pm.queryIntentActivities(homeIntent, 0)
-            }
+            val resolves = queryHomeLaunchers(context.packageManager, homeIntent)
             resolves.forEach { info ->
                 val pkg = info.activityInfo?.packageName?.trim()?.lowercase()
                 if (pkg != null && VALID_PACKAGE_REGEX.matches(pkg)) {
@@ -177,6 +171,17 @@ class BackgroundBatteryGuard(
 
         return allowed
     }
+
+    @Suppress("DEPRECATION")
+    private fun queryHomeLaunchers(
+        pm: PackageManager,
+        homeIntent: Intent
+    ): List<android.content.pm.ResolveInfo> =
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+            pm.queryIntentActivities(homeIntent, PackageManager.ResolveInfoFlags.of(0L))
+        } else {
+            pm.queryIntentActivities(homeIntent, 0)
+        }
 
     private fun resolveForegroundPackage(): String? {
         val res = RootShell.exec(
@@ -227,7 +232,6 @@ class BackgroundBatteryGuard(
             "com.android.wifi",
             "com.google.android.wifi",
             "com.android.tethering",
-            "com.google.android.tethering",
             "com.google.android.ims",
             "com.google.android.gms",
             "com.topjohnwu.magisk",
@@ -243,7 +247,6 @@ class BackgroundBatteryGuard(
             "com.android.wifi.",
             "com.google.android.wifi.",
             "com.android.tethering.",
-            "com.google.android.tethering.",
             "com.android.inputmethod.",
             "com.google.android.inputmethod.",
             "com.mediatek.ims",

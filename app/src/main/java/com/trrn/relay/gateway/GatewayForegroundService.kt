@@ -174,7 +174,7 @@ class GatewayForegroundService : Service() {
     private val clientSyncJobs = ConcurrentHashMap<WebSocket, Job>()
     private val mirrorSubscribers = ConcurrentHashMap.newKeySet<WebSocket>()
     private lateinit var screenMirrorManager: ScreenMirrorManager
-    private lateinit var backgroundBatteryGuard: BackgroundBatteryGuard
+    private var backgroundBatteryGuard: BackgroundBatteryGuard? = null
     private lateinit var apkUpdateManager: ApkUpdateManager
     @Volatile private var apkUploadOwner: WebSocket? = null
     private var clientWatchdogJob: Job? = null
@@ -252,7 +252,7 @@ class GatewayForegroundService : Service() {
         backgroundBatteryGuard = BackgroundBatteryGuard(
             context = this,
             scope = serviceScope,
-            isMirrorRunning = { ::screenMirrorManager.isInitialized && screenMirrorManager.isRunning },
+            isMirrorRunning = { isMirrorActiveNow() },
             isCallBusy = { isCallBusy() },
             onLog = { msg -> appendLog(msg) }
         )
@@ -694,7 +694,7 @@ class GatewayForegroundService : Service() {
         registerNetworkCallback()
         registerContentObservers()
         startSmartNetworkManager()
-        backgroundBatteryGuard.start()
+        backgroundBatteryGuard?.start()
         observeTelecomAndSms()
         startSimSignalPolling()
         // Snapshot the real Phone app and immediately enforce default dialer to match connection state
@@ -2236,7 +2236,7 @@ class GatewayForegroundService : Service() {
         cancelIncomingAckAndFallbackRing()
         volumeHotspotWatcher?.stop()
         smartNetworkManager?.stop()
-        if (::backgroundBatteryGuard.isInitialized) backgroundBatteryGuard.stop()
+        backgroundBatteryGuard?.stop()
         runCatching {
             if (DefaultDialerSwitcher.isRelayDefaultDialer(this)) {
                 DefaultDialerSwitcher.restoreRealDialer(this, prefs)
@@ -3115,9 +3115,7 @@ class GatewayForegroundService : Service() {
                         onFrame = { packet, _, _, _ ->
                             if (mirrorSubscribers.isEmpty()) {
                                 screenMirrorManager.stop(goHomeAndLock = true)
-                                if (::backgroundBatteryGuard.isInitialized) {
-                                    backgroundBatteryGuard.enforceSoon(delayMs = 1_800L, requireScreenOff = false)
-                                }
+                                backgroundBatteryGuard?.enforceSoon(delayMs = 1_800L, requireScreenOff = false)
                                 return@start
                             }
                             val isH264 = packet.size > 2 && packet[2] == 2.toByte()
@@ -3133,9 +3131,7 @@ class GatewayForegroundService : Service() {
                             }
                             if (mirrorSubscribers.isEmpty()) {
                                 screenMirrorManager.stop(goHomeAndLock = true)
-                                if (::backgroundBatteryGuard.isInitialized) {
-                                    backgroundBatteryGuard.enforceSoon(delayMs = 1_800L, requireScreenOff = false)
-                                }
+                                backgroundBatteryGuard?.enforceSoon(delayMs = 1_800L, requireScreenOff = false)
                             }
                         },
                         onStateChanged = { active, w, h, msg ->
@@ -3570,12 +3566,13 @@ class GatewayForegroundService : Service() {
         )
     }
 
+    private fun isMirrorActiveNow(): Boolean =
+        this@GatewayForegroundService::screenMirrorManager.isInitialized && screenMirrorManager.isRunning
+
     private fun stopMirrorIfNoSubscribers() {
-        if (mirrorSubscribers.isEmpty() && ::screenMirrorManager.isInitialized && screenMirrorManager.isRunning) {
+        if (mirrorSubscribers.isEmpty() && isMirrorActiveNow()) {
             screenMirrorManager.stop(goHomeAndLock = true)
-            if (::backgroundBatteryGuard.isInitialized) {
-                backgroundBatteryGuard.enforceSoon(delayMs = 1_800L, requireScreenOff = false)
-            }
+            backgroundBatteryGuard?.enforceSoon(delayMs = 1_800L, requireScreenOff = false)
         }
     }
 
